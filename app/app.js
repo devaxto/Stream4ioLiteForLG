@@ -1401,9 +1401,30 @@
   /* Streams screen                                                      */
   /* ------------------------------------------------------------------ */
 
-  var streamsState = { all: [], showBad: false, token: 0 };
+  function directStreamUrl(s) {
+    return typeof s.url === 'string' && /^https?:\/\/[^\s/]/i.test(s.url) ? s.url : '';
+  }
+
+  function torrentHash(s) {
+    return typeof s.infoHash === 'string' && /^[a-f0-9]{40}$/i.test(s.infoHash) ? s.infoHash.toLowerCase() : '';
+  }
+
+  var streamsState = { all: [], showBad: false, token: 0, stopTorrent: null };
+
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) { return; }
+    if (current === screens.streams) { screens.streams.leave(); }
+    if (current === screens.player && player.p && player.p.stopTorrent) { goBack(); }
+  });
 
   screens.streams = {
+    leave: function () {
+      if (streamsState.stopTorrent) {
+        streamsState.stopTorrent();
+        streamsState.stopTorrent = null;
+        $('streams-status').textContent = '';
+      }
+    },
     enter: function (p) {
       streamsState.all = [];
       streamsState.showBad = false;
@@ -1443,6 +1464,12 @@
               }
               each(results, function (entry) {
                 if (streamsState.all.length >= MAX_STREAMS) { return; }
+                if (!directStreamUrl(entry.s) && torrentHash(entry.s) && window.PalmServiceBridge) {
+                  entry.info.reasons = entry.info.reasons.filter(function (reason) { return reason !== 'Torrent senza link HTTP'; });
+                  entry.info.tags.push('Torrent');
+                  if (entry.info.size > 2) { entry.info.reasons.push('Torrent oltre 2 GiB'); }
+                  entry.info.ok = entry.info.reasons.length === 0;
+                }
                 entry.info.addon = a.manifest.name || '';
                 streamsState.all.push(entry);
               });
@@ -1501,12 +1528,35 @@
     html += esc(((s.title || s.description || '').split('\n').slice(1).join(' ')).substr(0, 160));
     sub.innerHTML = html;
     row.appendChild(sub);
-    makeFocusable(row, function () {
-      if (!s.url) { toast('Questa sorgente richiede un motore torrent esterno. Scegli un link HTTP.'); return; }
+    function play(url, stopTorrent) {
       show('player', {
-        url: s.url, title: p.title, videoId: p.videoId, meta: p.meta, startAt: p.startAt, label: p.label,
-        streamSubs: s.subtitles || [], risky: !info.ok, italianAudio: info.italian
+        url: url, title: p.title, videoId: p.videoId, meta: p.meta, startAt: p.startAt, label: p.label,
+        streamSubs: s.subtitles || [], risky: !info.ok, italianAudio: info.italian, stopTorrent: stopTorrent
       });
+    }
+    makeFocusable(row, function () {
+      var url = directStreamUrl(s), hash = torrentHash(s);
+      if (url) { play(url); return; }
+      if (!hash) { toast('Sorgente senza un link HTTP o un torrent valido.'); return; }
+      if (!window.StreamLiteNative || !window.PalmServiceBridge) {
+        toast('Installa l’IPK con il servizio nativo per riprodurre i torrent.');
+        return;
+      }
+      if (streamsState.stopTorrent) { return; }
+      var token = streamsState.token;
+      $('streams-status').textContent = 'Ricerca peer…';
+      var stopTorrent = window.StreamLiteNative.torrent(s, function (err, streamUrl) {
+        if (err && current === screens.player && player.p && player.p.stopTorrent === stopTorrent) {
+          playerMsg(err.message + ' Premi Indietro per tornare alle sorgenti.');
+          return;
+        }
+        if (token !== streamsState.token || current !== screens.streams) { return; }
+        streamsState.stopTorrent = null;
+        $('streams-status').textContent = '';
+        if (err) { toast(err.message, 6000); return; }
+        play(streamUrl, stopTorrent);
+      });
+      streamsState.stopTorrent = stopTorrent;
     });
     return row;
   }
@@ -1642,6 +1692,7 @@
         var code = v.error ? v.error.code : 0;
         var names = { 1: 'annullato', 2: 'errore di rete', 3: 'codec non supportato', 4: 'formato non supportato' };
         log('video error', code);
+        if (p.stopTorrent) { p.stopTorrent(); }
         playerMsg('Errore riproduzione: ' + (names[code] || code) + '. Premi Indietro e scegli un’altra sorgente.');
       };
       v.ontimeupdate = function () { if ($('player-osd').className.indexOf('show') >= 0) { updateOsd(); } };
@@ -1680,6 +1731,7 @@
         v.removeAttribute('src');
         try { v.load(); } catch (e2) {}
       }
+      if (player.p && player.p.stopTorrent) { player.p.stopTorrent(); }
       player.cues = [];
       player.p = null;
       player.subs = [];

@@ -13,7 +13,7 @@ var app = path.join(__dirname, '..', 'app');
     process.exit(1);
   }
 });
-['service.js', 'runner.js'].forEach(function (file) {
+['service.js', 'runner.js', 'torrent.js'].forEach(function (file) {
   acorn.parse(fs.readFileSync(path.join(app, '..', 'service', file), 'utf8'), { ecmaVersion: 5 });
   console.log('OK: service/' + file + ' is valid ES5');
 });

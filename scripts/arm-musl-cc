@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+exec python -m ziglang cc "$@" -target arm-linux-musleabihf -mcpu=generic+v7a-neon+vfp3d16 -Os

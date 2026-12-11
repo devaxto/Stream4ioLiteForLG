@@ -23,7 +23,15 @@ require('acorn').parse(result.code,{ecmaVersion:5});
 process.stdout.write(result.code);
 """
     return subprocess.check_output(['node', '-e', program], input=source.read_bytes(), cwd=ROOT)
-assert IPK.stat().st_size < 512 * 1024, 'IPK exceeds the 512 KiB release budget'
+def static_arm(name, binary):
+    assert binary[:7] == b'\x7fELF\x01\x01\x01', name + ' must be ELF32 little-endian'
+    assert struct.unpack_from('<H', binary, 18)[0] == 40, name + ' must target ARM'
+    assert struct.unpack_from('<I', binary, 36)[0] & 0x400, name + ' must use hard-float ABI'
+    phoff = struct.unpack_from('<I', binary, 28)[0]
+    phsize, phcount = struct.unpack_from('<HH', binary, 42)
+    assert all(struct.unpack_from('<I', binary, phoff + i*phsize)[0] != 3 for i in range(phcount)), name + ' must be static'
+
+assert IPK.stat().st_size < 5 * 1024 * 1024, 'IPK exceeds the 5 MiB release budget'
 archive = subprocess.check_output(['ar', 'p', str(IPK), 'data.tar.gz'])
 with tarfile.open(fileobj=io.BytesIO(archive), mode='r:gz') as tar:
     files = {member.name.removeprefix('./'): member for member in tar.getmembers() if member.isfile()}
@@ -39,19 +47,20 @@ with tarfile.open(fileobj=io.BytesIO(archive), mode='r:gz') as tar:
         assert data(app + filename) == expected, 'Stale app file: ' + filename
     assert data(app + 'config.js') == minified(ROOT / 'app/config.example.js'), 'Personal keys must never ship'
     assert json.loads(data(service + 'services.json'))['id'] == 'org.streamlite.webos.service'
-    for filename in ['service.js', 'runner.js']:
+    for filename in ['service.js', 'runner.js', 'torrent.js']:
         assert data(service + filename) == minified(ROOT / 'service' / filename)
     binary = data(service + 'streamlite-core')
     assert binary == (ROOT / 'native/target/armv7-unknown-linux-musleabihf/release/streamlite-core').read_bytes()
-    assert binary[:7] == b'\x7fELF\x01\x01\x01', 'Expected ELF32 little-endian'
-    assert struct.unpack_from('<H', binary, 18)[0] == 40, 'Expected ARM CPU'
-    phoff = struct.unpack_from('<I', binary, 28)[0]
-    phsize, phcount = struct.unpack_from('<HH', binary, 42)
-    assert all(struct.unpack_from('<I', binary, phoff + i*phsize)[0] != 3 for i in range(phcount)), 'Binary must be static'
+    static_arm('streamlite-core', binary)
     assert files[service + 'streamlite-core'].mode & 0o111, 'Worker must be executable'
     assert len(binary) < 600 * 1024, 'Core exceeds 600 KiB release budget'
+    torrent = data(service + 'streamlite-torrent')
+    assert torrent == (ROOT / 'torrent/target/armv7-unknown-linux-musleabihf/release/streamlite-torrent').read_bytes()
+    static_arm('streamlite-torrent', torrent)
+    assert files[service + 'streamlite-torrent'].mode & 0o111, 'Torrent worker must be executable'
+    assert len(torrent) < 8 * 1024 * 1024, 'Torrent worker exceeds 8 MiB release budget'
     assert data(app + 'LICENSE') == (ROOT / 'LICENSE').read_bytes()
-    for notice in ['musl-1.2.3-COPYRIGHT', 'rust-COPYRIGHT', 'rust-LICENSE-MIT', 'dependencies.json']:
+    for notice in ['musl-1.2.3-COPYRIGHT', 'rust-COPYRIGHT', 'rust-LICENSE-MIT', 'OpenSSL-LICENSE.txt', 'dependencies.json']:
         assert data(service + 'licenses/' + notice), 'Missing notice: ' + notice
     if '--ui-test' in sys.argv:
         with tempfile.TemporaryDirectory(prefix='streamlite-ipk-') as temporary:
@@ -64,7 +73,8 @@ with tarfile.open(fileobj=io.BytesIO(archive), mode='r:gz') as tar:
             subprocess.run([sys.executable, str(ROOT / 'tests/e2e_test.py'), '--native'],
                            env=environment, check=True, cwd=ROOT)
 summary = {'ipk_bytes': IPK.stat().st_size, 'arm_core_bytes': len(binary),
-           'arm_core_sha256': hashlib.sha256(binary).hexdigest(), 'ipk_sha256': hashlib.sha256(IPK.read_bytes()).hexdigest()}
+           'arm_core_sha256': hashlib.sha256(binary).hexdigest(),
+           'torrent_worker_bytes': len(torrent), 'torrent_worker_sha256': hashlib.sha256(torrent).hexdigest(), 'ipk_sha256': hashlib.sha256(IPK.read_bytes()).hexdigest()}
 (ROOT / 'dist/verification.json').write_text(json.dumps(summary, indent=2) + '\n')
 print('PASS IPK: current source, static ARM, executable permissions, no API keys, licenses, size budgets')
 print(json.dumps(summary, indent=2))

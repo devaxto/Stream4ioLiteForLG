@@ -34,7 +34,8 @@ STREAMS = [
     {'name': 'English', 'title': 'Film.1080p.x264.AAC.mp4 2 GB', 'url': 'https://video.example/en.mp4'},
     {'name': 'Italiano', 'title': 'Film.720p.ITA.x264.AAC.mp4 1 GB', 'url': 'https://video.example/it.mp4'},
     {'name': 'Pesante', 'title': 'Film.2160p.HDR.x265.DTS.mkv 25 GB', 'url': 'https://video.example/4k.mkv'},
-    {'name': 'Torrent', 'title': 'Film.1080p.x264', 'infoHash': 'abc'}
+    {'name': 'Torrent', 'title': 'Film.1080p.x264', 'infoHash': 'a' * 40,
+     'fileIdx': 0, 'sources': ['tracker:udp://tracker.example:80/announce']}
 ]
 MEDIA_STUB = """
 window.testTimers = {};
@@ -163,12 +164,26 @@ async def main():
             await context.add_init_script("""
 window.PalmServiceBridge = function() {};
 window.PalmServiceBridge.prototype.call = function(uri, payload) {
+  if (uri.indexOf('/torrent') !== -1) {
+    var subscription = this;
+    this.torrent = true;
+    window.testTorrentRequest = JSON.parse(payload);
+    window.testTorrentReady = function() {
+      if (subscription.onservicecallback) {
+        subscription.onservicecallback(JSON.stringify({returnValue:true, url:'http://127.0.0.1:3031/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}));
+      }
+    };
+    return;
+  }
   var bridge=this, xhr=new XMLHttpRequest(); this.xhr=xhr;
   xhr.open('POST','/__native');
   xhr.onload=function(){if(bridge.onservicecallback){bridge.onservicecallback(xhr.responseText);}};
   xhr.send(payload);
 };
-window.PalmServiceBridge.prototype.cancel = function(){if(this.xhr){this.xhr.abort();}};
+window.PalmServiceBridge.prototype.cancel = function(){
+  if(this.xhr){this.xhr.abort();}
+  if(this.torrent){window.testTorrentCancelled = true;}
+};
 """)
         await context.route('**/*', fixture.route)
         pg = await context.new_page()
@@ -234,7 +249,7 @@ window.PalmServiceBridge.prototype.cancel = function(){if(this.xhr){this.xhr.abo
         await expect(pg.locator('#detail-actions .btn').first).to_have_text('▶ Guarda')
         await pg.mouse.move(1900, 10)
         await pg.keyboard.press('Enter')
-        await expect(pg.locator('#streams-list .stream')).to_have_count(2)
+        await expect(pg.locator('#streams-list .stream')).to_have_count(3 if '--native' in sys.argv else 2)
         assert 'Italiano' in await pg.locator('#streams-list .stream').first.inner_text()
         await pg.locator('#streams-toggle').click()
         await expect(pg.locator('#streams-list .stream')).to_have_count(4)
@@ -266,6 +281,28 @@ window.PalmServiceBridge.prototype.cancel = function(){if(this.xhr){this.xhr.abo
         await pg.keyboard.press('Escape')
         await pg.keyboard.press('Escape')
         await expect(pg.locator('#screen-home')).to_be_visible()
+
+        if '--native' in sys.argv:
+            await pg.locator('#home-rows .card').first.click()
+            await pg.locator('#detail-actions .btn').first.click()
+            torrent_row = pg.locator('#streams-list .stream:not(.bad)').filter(has_text='Torrent')
+            await torrent_row.click()
+            await expect(pg.locator('#streams-status')).to_have_text('Ricerca peer…')
+            await pg.wait_for_function('typeof window.testTorrentReady === "function"')
+            await pg.evaluate('window.testTorrentReady()')
+            await expect(pg.locator('#video')).to_have_attribute(
+                'src', 'http://127.0.0.1:3031/' + 'a' * 32)
+            await expect(pg.locator('#streams-status')).to_be_empty()
+            assert await pg.evaluate('window.testTorrentRequest') == {
+                'subscribe': True, 'hash': 'a' * 40, 'fileIdx': 0,
+                'sources': ['tracker:udp://tracker.example:80/announce'],
+            }
+            await pg.keyboard.press('Escape')
+            assert await pg.evaluate('window.testTorrentCancelled')
+            await pg.keyboard.press('Escape')
+            await pg.keyboard.press('Escape')
+            await expect(pg.locator('#screen-home')).to_be_visible()
+            print('PASS TV-local torrent, file index zero, playback and Luna cancellation')
 
         # A stream response arriving after Back must not steal focus.
         await pg.locator('#home-rows .card').first.click()

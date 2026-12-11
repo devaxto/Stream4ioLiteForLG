@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 node scripts/check_es5.js
 if [ "${1:-}" != "--web-only" ]; then
   bash scripts/build-native.sh
+  bash scripts/build-torrent.sh
 fi
 package_tool="${PWD}/node_modules/.bin/ares-package"
 if [ ! -x "$package_tool" ]; then
@@ -23,9 +24,10 @@ if [ "${1:-}" = "--web-only" ]; then
   "$package_tool" "$stage_dir/app" -o dist/web-only
 else
   mkdir -p "$stage_dir/service"
-  cp service/package.json service/services.json service/service.js service/runner.js "$stage_dir/service/"
+  cp service/package.json service/services.json service/service.js service/runner.js service/torrent.js "$stage_dir/service/"
   cp native/target/armv7-unknown-linux-musleabihf/release/streamlite-core "$stage_dir/service/"
-  chmod 755 "$stage_dir/service/streamlite-core"
+  cp torrent/target/armv7-unknown-linux-musleabihf/release/streamlite-torrent "$stage_dir/service/"
+  chmod 755 "$stage_dir/service/streamlite-core" "$stage_dir/service/streamlite-torrent"
   python scripts/native_licenses.py "$stage_dir/service/licenses"
   "$package_tool" "$stage_dir/app" "$stage_dir/service" -o dist
 fi
